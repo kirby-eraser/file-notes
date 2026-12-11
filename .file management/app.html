@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文件浏览器 · 带备注</title>
+<style>
+* { box-sizing: border-box; }
+body { font: 14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; color:#1f2328; background:#f6f8fa; margin:0; padding:24px; }
+.wrap { max-width:1200px; margin:0 auto; background:#fff; border:1px solid #d8dee4; border-radius:12px; padding:22px 26px; }
+h1 { font-size:19px; margin:0 0 4px; font-weight:600; }
+.sub { color:#656d76; font-size:13px; margin-bottom:14px; }
+.toolbar { display:flex; gap:8px; align-items:center; margin-bottom:14px; flex-wrap:wrap; }
+button { font:inherit; font-size:13px; padding:4px 12px; border:1px solid #d0d7de; border-radius:6px; background:#f6f8fa; cursor:pointer; color:#1f2328; }
+button:hover { background:#eaeef2; }
+button.primary { background:#0969da; color:#fff; border-color:#0969da; }
+button.primary:hover { background:#0860ca; }
+button.danger { color:#cf222e; }
+.layout { display:flex; gap:20px; align-items:flex-start; }
+.tree { flex:1 1 auto; min-width:0; }
+.panel { flex:0 0 320px; border:1px solid #d8dee4; border-radius:8px; padding:14px; background:#fbfcfd; position:sticky; top:24px; }
+.panel h2 { font-size:14px; margin:0 0 10px; font-weight:600; }
+.panel .sel { font-size:13px; color:#0969da; font-weight:500; margin-bottom:10px; word-break:break-all; min-height:20px; }
+.panel label { display:block; font-size:12px; color:#656d76; margin:10px 0 4px; }
+.panel textarea { width:100%; min-height:90px; padding:8px; font:inherit; font-size:13px; border:1px solid #d0d7de; border-radius:6px; resize:vertical; background:#fff; color:#1f2328; }
+.panel textarea:focus, .panel input:focus { outline:none; border-color:#0969da; }
+.panel input[type=text] { width:100%; padding:6px 8px; font:inherit; font-size:13px; border:1px solid #d0d7de; border-radius:6px; background:#fff; color:#1f2328; }
+.panel .row { display:flex; gap:6px; margin-top:6px; }
+.panel .msg { font-size:12px; min-height:18px; margin-top:6px; color:#1a7f37; }
+.panel .msg.err { color:#cf222e; }
+.node { margin:2px 0; }
+.summary { display:flex; align-items:center; gap:6px; padding:3px 8px; border-radius:6px; cursor:pointer; user-select:none; }
+.summary:hover { background:#f6f8fa; }
+.node.selected > .summary { background:#ddf4ff; }
+.arrow { width:14px; flex:none; color:#656d76; font-size:11px; cursor:pointer; user-select:none; }
+.dot { width:8px; height:8px; border-radius:2px; background:#54aeff; flex:none; }
+.node.open > .summary .dot { background:#1f883d; }
+.name { font-weight:500; }
+.inline-note { color:#8c959f; font-size:12px; font-weight:400; margin-left:2px; }
+.meta { margin-left:auto; color:#8c959f; font-size:11px; white-space:nowrap; }
+.children { padding-left:24px; border-left:1px solid #d8dee4; margin-left:11px; display:none; }
+.node.open > .children { display:block; }
+.file-row { display:flex; align-items:center; gap:6px; padding:3px 8px; border-radius:6px; cursor:pointer; }
+.file-row:hover { background:#f6f8fa; }
+.file-row.selected { background:#ddf4ff; }
+.file-row .dot { background:#d0a8ff; }
+.hit { background:#fff8c5; border-radius:3px; padding:0 2px; }
+.search-box { flex:1 1 260px; min-width:180px; padding:5px 10px; font:inherit; font-size:13px; border:1px solid #d0d7de; border-radius:6px; background:#fff; color:#1f2328; }
+.search-box:focus { outline:none; border-color:#0969da; }
+.hidden-node { display:none !important; }
+.dir-node.match > .summary, .file-row.match { background:#fff8c5; }
+.empty-tip { color:#8c959f; padding:12px 8px; font-size:13px; }
+.ctx-menu { position:fixed; z-index:1000; min-width:200px; background:#fff; border:1px solid #d0d7de; border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.16); padding:5px; display:none; }
+.ctx-menu.show { display:block; }
+.ctx-menu .ctx-item { display:flex; align-items:center; gap:8px; padding:7px 10px; font-size:13px; border-radius:5px; cursor:pointer; color:#1f2328; white-space:nowrap; }
+.ctx-menu .ctx-item:hover { background:#f0f3f6; }
+.ctx-menu .ctx-title { padding:5px 10px 6px; font-size:11px; color:#8c959f; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border-bottom:1px solid #eaeef2; margin-bottom:4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>文件浏览器 · 带备注</h1>
+<div class="sub" id="status">加载中...</div>
+<div class="toolbar">
+<button id="refresh">刷新</button>
+<button id="expand">全部展开</button>
+<button id="collapse">全部收起</button>
+<input type="text" class="search-box" id="searchBox" placeholder="搜索文件名或备注关键字（如：毕业、证书）">
+<button id="clearSearch">清除</button>
+<label style="font-size:13px;color:#656d76"><input type="checkbox" id="auto" checked> 每 30 秒自动更新</label>
+</div>
+<div class="layout">
+<div class="tree" id="tree"></div>
+<div class="panel">
+<h2>选中项操作</h2>
+<div class="sel" id="selName">未选中（点左侧文件夹或文件名）</div>
+<label>备注</label>
+<textarea id="noteInput" placeholder="选中左侧某一项后在这里写备注，失焦或点保存即写入"></textarea>
+<div class="row"><button class="primary" id="saveNote">保存备注</button></div>
+<label>重命名</label>
+<input type="text" id="renameInput" placeholder="输入新名称">
+<div class="row"><button id="doRename">改名</button></div>
+<div class="msg" id="msg"></div>
+</div>
+</div>
+</div>
+<div class="ctx-menu" id="ctxMenu">
+<div class="ctx-title" id="ctxTitle"></div>
+<div class="ctx-item" id="ctxReveal">🗀 在文件资源管理器中打开</div>
+</div>
+<script>
+let notes = {};
+let selected = null;
+let treeData = null;
+const isFile = (location.protocol === 'file:');
+
+function showHelp() {
+  document.querySelector('.wrap').innerHTML =
+    '<h1>文件浏览器 · 带备注</h1>' +
+    '<div class="sub" style="color:#cf222e">这个页面不能直接双击打开，需要通过本地服务访问。</div>' +
+    '<div style="margin-top:16px;padding:18px;background:#f6f8fa;border-radius:8px;line-height:2.1">' +
+    '<div style="font-weight:500;margin-bottom:6px">正确用法</div>' +
+    '<div>1. 双击本文件夹外层的启动文件 <code>文件管理.bat</code></div>' +
+    '<div>2. 浏览器会自动打开 <code>http://localhost:8765</code></div>' +
+    '<div>3. 用完关掉那个 PowerShell 窗口即可</div>' +
+    '</div>' +
+    '<div style="margin-top:16px"><a href="http://localhost:8765" style="color:#0969da">服务已启动？点这里打开页面</a></div>';
+}
+
+function arr(x) { return Array.isArray(x) ? x : (x ? [x] : []); }
+function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+function fmtSize(n) {
+  const units = ['B','KB','MB','GB','TB']; let i = 0;
+  while (n >= 1024 && i < 4) { n = n / 1024; i++; }
+  return i === 0 ? Math.round(n) + 'B' : n.toFixed(1) + units[i];
+}
+function noteOf(rel) { return (notes[rel] || '').trim(); }
+
+function dirHtml(node) {
+  const dirs = arr(node.dirs);
+  const files = arr(node.files);
+  const note = noteOf(node.rel);
+  let h = '<div class="node" data-rel="' + esc(node.rel) + '" data-kind="dir">';
+  h += '<div class="summary">';
+  h += '<span class="arrow" data-act="toggle">&#9660;</span><span class="dot"></span>';
+  h += '<span class="name">' + esc(node.name) + '</span>';
+  if (note) h += '<span class="inline-note">' + esc(note.length > 24 ? note.slice(0,24) + '…' : note) + '</span>';
+  h += '<span class="meta">' + esc(node.count) + ' 个文件 · ' + esc(node.sizeText) + '</span></div>';
+  h += '<div class="children">';
+  files.forEach(function(f) {
+    const frel = node.rel ? node.rel + '/' + f : f;
+    const fnote = noteOf(frel);
+    h += '<div class="file-row" data-rel="' + esc(frel) + '" data-kind="file">';
+    h += '<span class="dot"></span><span class="name">' + esc(f) + '</span>';
+    if (fnote) h += '<span class="inline-note">' + esc(fnote.length > 24 ? fnote.slice(0,24) + '…' : fnote) + '</span>';
+    h += '</div>';
+  });
+  dirs.forEach(function(d) { h += dirHtml(d); });
+  h += '</div></div>';
+  return h;
+}
+
+function pathExists(rel) {
+  // 在树里找某个 rel 是否存在（用于刷新后恢复选中）
+  const walk = function(n) {
+    if (n.rel === rel) return true;
+    return arr(n.dirs).some(walk);
+  };
+  return treeData ? walk(treeData) : false;
+}
+
+function bindTree() {
+  document.querySelectorAll('.summary').forEach(function(el) {
+    const nd = el.parentNode;
+    el.onclick = function(e) {
+      if (e.target.classList.contains('arrow')) {
+        e.stopPropagation();
+        nd.classList.toggle('open');
+        return;
+      }
+      selectItem(nd);
+    };
+    // 双击文件夹：只展开/收起，不用系统程序打开
+    el.ondblclick = function() { nd.classList.toggle('open'); };
+    el.oncontextmenu = function(e) { showCtxMenu(e, nd); };
+  });
+  document.querySelectorAll('.file-row').forEach(function(el) {
+    el.onclick = function() { selectItem(el); };
+    // 双击文件：用系统默认程序打开
+    el.ondblclick = function() { openItem(el.getAttribute('data-rel')); };
+    el.oncontextmenu = function(e) { showCtxMenu(e, el); };
+  });
+}
+
+let ctxRel = null;
+function showCtxMenu(e, el) {
+  e.preventDefault();
+  e.stopPropagation();
+  ctxRel = el.getAttribute('data-rel');
+  const nameEl = el.querySelector(':scope > .summary > .name, :scope > .name');
+  const name = nameEl ? nameEl.textContent : '';
+  const kind = el.getAttribute('data-kind') === 'dir' ? '[文件夹] ' : '[文件] ';
+  document.getElementById('ctxTitle').textContent = kind + (name || '根目录');
+  const menu = document.getElementById('ctxMenu');
+  menu.classList.add('show');
+  const x = Math.min(e.clientX, window.innerWidth - 220);
+  const y = Math.min(e.clientY, window.innerHeight - 90);
+  menu.style.left = Math.max(4, x) + 'px';
+  menu.style.top = Math.max(4, y) + 'px';
+}
+function hideCtxMenu() { document.getElementById('ctxMenu').classList.remove('show'); }
+
+async function revealItem(rel) {
+  const r = await postJSON('/reveal', { path: rel });
+  const d = await r.json();
+  if (!d.ok) setMsg('打开失败：' + (d.error || '未知错误'), true);
+}
+
+function selectItem(el) {
+  document.querySelectorAll('.selected').forEach(function(x) { x.classList.remove('selected'); });
+  el.classList.add('selected');
+  selected = { rel: el.getAttribute('data-rel'), kind: el.getAttribute('data-kind'), name: el.querySelector('.name').textContent };
+  document.getElementById('selName').textContent = (selected.kind === 'dir' ? '[文件夹] ' : '[文件] ') + selected.name;
+  document.getElementById('noteInput').value = notes[selected.rel] || '';
+  document.getElementById('renameInput').value = selected.name;
+  document.getElementById('msg').textContent = '';
+  document.getElementById('noteInput').focus();
+}
+
+function postJSON(url, obj) {
+  return fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(obj) });
+}
+
+function updateInline(rel, text) {
+  const el = document.querySelector('[data-rel="' + CSS.escape(rel) + '"]');
+  if (!el) return;
+  const summary = el.classList.contains('file-row') ? el : el.querySelector(':scope > .summary');
+  if (!summary) return;
+  let span = summary.querySelector(':scope > .inline-note');
+  const trimmed = (text || '').trim();
+  if (trimmed) {
+    const shown = trimmed.length > 24 ? trimmed.slice(0, 24) + '…' : trimmed;
+    if (span) { span.textContent = shown; }
+    else {
+      span = document.createElement('span');
+      span.className = 'inline-note';
+      span.textContent = shown;
+      summary.appendChild(span);
+    }
+  } else if (span) {
+    span.remove();
+  }
+}
+
+async function saveNote() {
+  if (!selected) { setMsg('请先选中一项', true); return; }
+  const text = document.getElementById('noteInput').value;
+  await postJSON('/note', { path: selected.rel, text: text });
+  notes[selected.rel] = text;
+  updateInline(selected.rel, text);
+  setMsg('备注已保存');
+}
+
+function setMsg(text, err) {
+  const m = document.getElementById('msg');
+  m.textContent = text;
+  m.className = 'msg' + (err ? ' err' : '');
+}
+
+async function doRename() {
+  if (!selected) { setMsg('请先选中一项', true); return; }
+  if (selected.rel === '') { setMsg('根目录不能改名', true); return; }
+  const nn = document.getElementById('renameInput').value.trim();
+  if (!nn) { setMsg('请输入新名称', true); return; }
+  const r = await postJSON('/rename', { path: selected.rel, newname: nn });
+  const d = await r.json();
+  if (d.ok) {
+    setMsg('改名成功');
+    selected = null;
+    await load(true, d.newpath);
+  } else {
+    setMsg('改名失败：' + (d.error || '未知错误'), true);
+  }
+}
+
+function highlight(el, kw) {
+  // 在名字/备注 span 里把关键字包上 <span class=hit>，纯文本安全
+  el.querySelectorAll('.name, .inline-note').forEach(function(span) {
+    const raw = span.textContent;
+    if (span.getAttribute('data-raw') === null) span.setAttribute('data-raw', raw);
+    const text = span.getAttribute('data-raw');
+    if (!kw) { span.textContent = text; return; }
+    const i = text.toLowerCase().indexOf(kw.toLowerCase());
+    if (i < 0) { span.textContent = text; return; }
+    span.innerHTML = esc(text.slice(0, i)) + '<span class="hit">' + esc(text.slice(i, i + kw.length)) + '</span>' + esc(text.slice(i + kw.length));
+  });
+}
+
+function applySearch() {
+  const kw = document.getElementById('searchBox').value.trim();
+  const tree = document.getElementById('tree');
+  // 清除旧高亮
+  tree.querySelectorAll('.hit').forEach(function(h) { h.parentNode.textContent = h.parentNode.getAttribute('data-raw') || h.parentNode.textContent; });
+  if (!kw) {
+    tree.querySelectorAll('.hidden-node').forEach(function(n) { n.classList.remove('hidden-node'); });
+    tree.querySelectorAll('.match').forEach(function(n) { n.classList.remove('match'); });
+    document.getElementById('status').textContent = treeData ? '共 ' + fmtSize(treeData.size) + ' · 点左侧选中，右侧写备注或改名' : '';
+    return;
+  }
+  let hits = 0;
+  // 自底向上：先判每个行/节点是否命中，命中则显示它和所有祖先
+  function visit(nodeEl) {
+    const rel = nodeEl.getAttribute('data-rel');
+    const note = (notes[rel] || '').toLowerCase();
+    const nameEl = nodeEl.querySelector(':scope > .summary > .name, :scope > .name') || (nodeEl.classList.contains('file-row') ? nodeEl.querySelector('.name') : null);
+    const name = nameEl ? nameEl.textContent.toLowerCase() : '';
+    const selfHit = name.indexOf(kw.toLowerCase()) >= 0 || note.indexOf(kw.toLowerCase()) >= 0;
+    let childHit = false;
+    const childrenWrap = nodeEl.classList.contains('node') ? nodeEl.querySelector(':scope > .children') : null;
+    if (childrenWrap) {
+      Array.from(childrenWrap.children).forEach(function(child) {
+        if (child.classList.contains('node') || child.classList.contains('file-row')) {
+          if (visit(child)) childHit = true;
+        }
+      });
+    }
+    const show = selfHit || childHit;
+    if (show) {
+      nodeEl.classList.remove('hidden-node');
+      if (selfHit) { nodeEl.classList.add('match'); hits++; }
+      if (nodeEl.classList.contains('node') && childHit) nodeEl.classList.add('open');
+    } else {
+      nodeEl.classList.add('hidden-node');
+    }
+    highlight(nodeEl, kw);
+    return show;
+  }
+  Array.from(tree.children).forEach(function(n) { visit(n); });
+  if (hits === 0) {
+    let tip = tree.querySelector('.empty-tip');
+    if (!tip) { tip = document.createElement('div'); tip.className = 'empty-tip'; tree.appendChild(tip); }
+    tip.textContent = '没有匹配「' + kw + '」的文件、文件夹或备注';
+  } else {
+    const tip = tree.querySelector('.empty-tip');
+    if (tip) tip.remove();
+  }
+  document.getElementById('status').textContent = '搜索「' + kw + '」：命中 ' + hits + ' 项';
+}
+
+async function openItem(rel) {
+  const r = await postJSON('/open', { path: rel });
+  const d = await r.json();
+  if (!d.ok) setMsg('打开失败：' + (d.error || '未知错误'), true);
+}
+
+async function load(preserve, restoreSel) {
+  try {
+    const openSet = new Set();
+    if (preserve) document.querySelectorAll('.node.open').forEach(function(nd) { openSet.add(nd.getAttribute('data-rel')); });
+    const keepSel = restoreSel || (preserve && selected ? selected.rel : null);
+    const r = await fetch('/data?t=' + Date.now());
+    const d = await r.json();
+    treeData = d.tree;
+    notes = d.notes || {};
+    document.getElementById('tree').innerHTML = dirHtml(d.tree);
+    if (openSet.size) {
+      document.querySelectorAll('.node').forEach(function(nd) {
+        if (openSet.has(nd.getAttribute('data-rel'))) nd.classList.add('open');
+      });
+    } else {
+      document.querySelectorAll('#tree > .node').forEach(function(nd) { nd.classList.add('open'); });
+    }
+    if (keepSel && pathExists(keepSel)) {
+      const el = document.querySelector('[data-rel="' + CSS.escape(keepSel) + '"]');
+      if (el) selectItem(el);
+    } else {
+      selected = null;
+      document.getElementById('selName').textContent = '未选中（点左侧文件夹或文件名）';
+      document.getElementById('noteInput').value = '';
+      document.getElementById('renameInput').value = '';
+    }
+    bindTree();
+    applySearch();
+  } catch (e) {
+    document.getElementById('status').textContent = '加载失败：' + e.message;
+  }
+}
+
+if (isFile) {
+  showHelp();
+} else {
+  document.getElementById('refresh').onclick = function() { load(true); };
+  document.getElementById('expand').onclick = function() { document.querySelectorAll('.node').forEach(function(n) { n.classList.add('open'); }); };
+  document.getElementById('collapse').onclick = function() { document.querySelectorAll('.node').forEach(function(n) { n.classList.remove('open'); }); };
+  document.getElementById('saveNote').onclick = saveNote;
+  document.getElementById('doRename').onclick = doRename;
+  document.getElementById('noteInput').onblur = function() { if (selected) saveNote(); };
+  document.getElementById('searchBox').oninput = applySearch;
+  document.getElementById('clearSearch').onclick = function() {
+    document.getElementById('searchBox').value = '';
+    applySearch();
+  };
+  document.getElementById('ctxReveal').onclick = function() {
+    hideCtxMenu();
+    if (ctxRel !== null) revealItem(ctxRel);
+  };
+  document.addEventListener('click', function(e) {
+    if (!e.target.closest('#ctxMenu')) hideCtxMenu();
+  });
+  document.addEventListener('contextmenu', function(e) {
+    if (!e.target.closest('.summary, .file-row')) hideCtxMenu();
+  });
+  window.addEventListener('scroll', hideCtxMenu, true);
+  window.addEventListener('resize', hideCtxMenu);
+  document.addEventListener('keydown', function(e) { if (e.key === 'Escape') hideCtxMenu(); });
+  setInterval(function() {
+    if (document.getElementById('auto').checked && document.activeElement.id !== 'noteInput' && document.activeElement.id !== 'renameInput') load(true);
+  }, 30000);
+  load(false);
+}
+</script>
+</body>
+</html>
