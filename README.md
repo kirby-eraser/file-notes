@@ -209,5 +209,6 @@ s.Save()
 ## 许可
 
 自由使用、修改和分发。
-[![Star History Chart](https://api.star-history.com/svg?repos=kirby-eraser/ZhuAudio-zhulinniao-z2-tuner&type=Date)](https://star-history.com/#kirby-eraser/ZhuAudio-zhulinniao-z2-tuner&Date)
+
+
 
