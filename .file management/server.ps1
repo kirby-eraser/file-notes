@@ -1,10 +1,10 @@
-﻿$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'SilentlyContinue'
 $appDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $appDir
 $htmlFile = Join-Path $appDir 'app.html'
 $notesFile = Join-Path $appDir 'data.json'
 $port = 8765
-$skip = @('.file management','desktop.ini','Thumbs.db','.DS_Store','start.bat','server.ps1','app.html','data.json')
+$skip = @('.file management','$RECYCLE.BIN','System Volume Information','desktop.ini','Thumbs.db','.DS_Store','start.bat','server.ps1','app.html','data.json')
 
 if (-not (Test-Path $notesFile)) {
     [System.IO.File]::WriteAllText($notesFile, '{}', (New-Object System.Text.UTF8Encoding($false)))
