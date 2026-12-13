@@ -1,10 +1,14 @@
-$ErrorActionPreference = 'SilentlyContinue'
+﻿$ErrorActionPreference = 'SilentlyContinue'
 $appDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $appDir
 $htmlFile = Join-Path $appDir 'app.html'
 $notesFile = Join-Path $appDir 'data.json'
+$shallowFile = Join-Path $appDir 'shallow.json'
 $port = 8765
-$skip = @('.file management','$RECYCLE.BIN','System Volume Information','desktop.ini','Thumbs.db','.DS_Store','start.bat','server.ps1','app.html','data.json')
+$skip = @('.file management','$RECYCLE.BIN','System Volume Information','desktop.ini','Thumbs.db','.DS_Store','start.bat','server.ps1','app.html','data.json','shallow.json','downloading','temp','_verify_server.ps1','_bench.ps1')
+$script:treeCache = $null
+$script:cacheAt = [datetime]::MinValue
+$cacheSeconds = 20
 
 if (-not (Test-Path $notesFile)) {
     [System.IO.File]::WriteAllText($notesFile, '{}', (New-Object System.Text.UTF8Encoding($false)))
@@ -19,19 +23,26 @@ function Format-Size([double]$n) {
 }
 
 function Scan-Node([string]$path, [string]$rel) {
-    $dirs = @()
-    $files = @()
-    $size = 0
+    $dirs = [System.Collections.Generic.List[object]]::new()
+    $files = [System.Collections.Generic.List[string]]::new()
+    $size = [long]0
     $latest = [datetime]::MinValue
-    foreach ($item in @(Get-ChildItem -LiteralPath $path -Force -ErrorAction SilentlyContinue)) {
-        if ($skip -contains $item.Name) { continue }
-        if ($item.PSIsContainer) {
-            $childRel = if ($rel) { $rel + '/' + $item.Name } else { $item.Name }
-            $dirs += Scan-Node $item.FullName $childRel
+    $isShallow = $script:shallowList -contains $rel
+    foreach ($entry in [System.IO.Directory]::EnumerateFileSystemEntries($path)) {
+        $name = [System.IO.Path]::GetFileName($entry)
+        if ($skip -contains $name) { continue }
+        if ([System.IO.Directory]::Exists($entry)) {
+            $childRel = if ($rel) { $rel + '/' + $name } else { $name }
+            if ($isShallow) {
+                $dirs.Add(@{ name = $name; rel = $childRel; size = 0; sizeText = ''; count = 0; files = @(); latest = ''; dirs = @() })
+            } else {
+                $dirs.Add((Scan-Node $entry $childRel))
+            }
         } else {
-            $size += $item.Length
-            $files += $item.Name
-            if ($item.LastWriteTime -gt $latest) { $latest = $item.LastWriteTime }
+            $fi = [System.IO.FileInfo]::new($entry)
+            $size += $fi.Length
+            $files.Add($name)
+            if ($fi.LastWriteTime -gt $latest) { $latest = $fi.LastWriteTime }
         }
     }
     $nm = if ($rel) { Split-Path -Leaf $path } else { Split-Path -Leaf $root }
@@ -42,9 +53,9 @@ function Scan-Node([string]$path, [string]$rel) {
         size = $size
         sizeText = (Format-Size $size)
         count = $files.Count
-        files = @($files)
+        files = $files.ToArray()
         latest = $lt
-        dirs = @($dirs)
+        dirs = $dirs.ToArray()
     }
 }
 
@@ -79,6 +90,32 @@ function Notes-Hashtable {
     return $h
 }
 
+function Load-Shallow {
+    if (-not (Test-Path $shallowFile)) {
+        [System.IO.File]::WriteAllText($shallowFile, '["09_steam/steamapps/common"]', (New-Object System.Text.UTF8Encoding($false)))
+    }
+    $raw = [System.IO.File]::ReadAllText($shallowFile, [System.Text.Encoding]::UTF8)
+    if ($raw -and $raw.Trim()) {
+        try {
+            $arr = $raw | ConvertFrom-Json
+            $result = @()
+            foreach ($x in @($arr)) { if ($x) { $result += [string]$x } }
+            return $result
+        } catch { return @('09_steam/steamapps/common') }
+    }
+    return @()
+}
+
+function Save-Shallow($list) {
+    $arr = @()
+    foreach ($x in $list) { if ($x) { $arr += [string]$x } }
+    $parts = @()
+    foreach ($x in $arr) { $parts += ('"' + $x.Replace('"', '\"') + '"') }
+    $json = '[' + ($parts -join ',') + ']'
+    [System.IO.File]::WriteAllText($shallowFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+    $script:shallowList = $arr
+}
+
 function Write-Response($stream, [string]$status, [string]$contentType, [byte[]]$bytes) {
     $header = $status + "`r`nContent-Type: " + $contentType + "`r`nContent-Length: " + $bytes.Length + "`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
     $hb = [System.Text.Encoding]::ASCII.GetBytes($header)
@@ -86,6 +123,8 @@ function Write-Response($stream, [string]$status, [string]$contentType, [byte[]]
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Flush()
 }
+
+$script:shallowList = @(Load-Shallow)
 
 $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $port)
 $listener.Start()
@@ -104,24 +143,32 @@ while ($true) {
         $headerEnd = -1
         $contentLength = 0
         $deadline = (Get-Date).AddSeconds(5)
+        $firstByteDeadline = (Get-Date).AddMilliseconds(400)
+        $gotData = $false
         while ((Get-Date) -lt $deadline) {
-            $n = $stream.Read($buf, 0, $buf.Length)
-            if ($n -le 0) { break }
-            $mem.Write($buf, 0, $n)
-            $arr = $mem.ToArray()
-            if ($headerEnd -lt 0) {
-                for ($i = 0; $i -lt $arr.Length - 3; $i++) {
-                    if ($arr[$i] -eq 13 -and $arr[$i+1] -eq 10 -and $arr[$i+2] -eq 13 -and $arr[$i+3] -eq 10) {
-                        $headerEnd = $i + 4
-                        $ht = [System.Text.Encoding]::ASCII.GetString($arr, 0, $headerEnd - 4)
-                        foreach ($line in ($ht -split "`r`n")) {
-                            if ($line -match '^Content-Length:\s*(\d+)') { $contentLength = [int]$Matches[1] }
+            if ($stream.DataAvailable) {
+                $n = $stream.Read($buf, 0, $buf.Length)
+                if ($n -le 0) { break }
+                $gotData = $true
+                $mem.Write($buf, 0, $n)
+                $arr = $mem.ToArray()
+                if ($headerEnd -lt 0) {
+                    for ($i = 0; $i -lt $arr.Length - 3; $i++) {
+                        if ($arr[$i] -eq 13 -and $arr[$i+1] -eq 10 -and $arr[$i+2] -eq 13 -and $arr[$i+3] -eq 10) {
+                            $headerEnd = $i + 4
+                            $ht = [System.Text.Encoding]::ASCII.GetString($arr, 0, $headerEnd - 4)
+                            foreach ($line in ($ht -split "`r`n")) {
+                                if ($line -match '^Content-Length:\s*(\d+)') { $contentLength = [int]$Matches[1] }
+                            }
+                            break
                         }
-                        break
                     }
                 }
+                if ($headerEnd -ge 0 -and $arr.Length -ge ($headerEnd + $contentLength)) { break }
+            } else {
+                if (-not $gotData -and (Get-Date) -gt $firstByteDeadline) { break }
+                Start-Sleep -Milliseconds 15
             }
-            if ($headerEnd -ge 0 -and $arr.Length -ge ($headerEnd + $contentLength)) { break }
         }
         if ($headerEnd -lt 0) { continue }
         $all = $mem.ToArray()
@@ -136,11 +183,16 @@ while ($true) {
             $html = [System.IO.File]::ReadAllText($htmlFile, [System.Text.Encoding]::UTF8)
             Write-Response $stream 'HTTP/1.1 200 OK' 'text/html; charset=utf-8' ([System.Text.Encoding]::UTF8.GetBytes($html))
         } elseif ($path -eq '/data') {
-            $tree = Scan-Node $root ''
+            $script:shallowList = @(Load-Shallow)
+            if ($null -eq $script:treeCache -or ((Get-Date) - $script:cacheAt).TotalSeconds -gt $cacheSeconds) {
+                $script:treeCache = Scan-Node $root ''
+                $script:cacheAt = Get-Date
+            }
+            $tree = $script:treeCache
             $h = Notes-Hashtable
             $notesOut = @{}
             foreach ($k in $h.Keys) { $notesOut[$k] = $h[$k] }
-            $payload = @{ tree = $tree; notes = $notesOut } | ConvertTo-Json -Depth 30 -Compress
+            $payload = @{ tree = $tree; notes = $notesOut; shallow = @($script:shallowList) } | ConvertTo-Json -Depth 30 -Compress
             Write-Response $stream 'HTTP/1.1 200 OK' 'application/json; charset=utf-8' ([System.Text.Encoding]::UTF8.GetBytes($payload))
         } elseif ($path -eq '/note' -and $method -eq 'POST') {
             $body = [System.Text.Encoding]::UTF8.GetString($all, $headerEnd, $contentLength)
@@ -151,6 +203,33 @@ while ($true) {
             if ($txt) { $h[$key] = $txt } else { $h.Remove($key) }
             Save-Notes $h
             Write-Response $stream 'HTTP/1.1 200 OK' 'application/json; charset=utf-8' ([System.Text.Encoding]::UTF8.GetBytes('{"ok":true}'))
+        } elseif ($path -eq '/shallow' -and $method -eq 'POST') {
+            $body = [System.Text.Encoding]::UTF8.GetString($all, $headerEnd, $contentLength)
+            $data = $body | ConvertFrom-Json
+            $rel = [string]$data.path
+            $on = [bool]$data.on
+            $result = @{ ok = $false; error = ''; on = $false }
+            if (-not $rel -or $rel -eq '') {
+                $result.error = '根目录不能设置'
+            } else {
+                $full = [System.IO.Path]::GetFullPath((Join-Path $root ($rel.Replace('/', '\'))))
+                $rootFull = [System.IO.Path]::GetFullPath($root)
+                if (-not $full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $result.error = '路径越界'
+                } elseif (-not (Test-Path -LiteralPath $full -PathType Container)) {
+                    $result.error = '只能对文件夹设置'
+                } else {
+                    $list = @(Load-Shallow)
+                    $list = @($list | Where-Object { $_ -ne $rel })
+                    if ($on) { $list = @($list) + $rel }
+                    Save-Shallow $list
+                    $script:treeCache = $null
+                    $result.ok = $true
+                    $result.on = $on
+                }
+            }
+            $payload = $result | ConvertTo-Json -Compress
+            Write-Response $stream 'HTTP/1.1 200 OK' 'application/json; charset=utf-8' ([System.Text.Encoding]::UTF8.GetBytes($payload))
         } elseif ($path -eq '/rename' -and $method -eq 'POST') {
             $body = [System.Text.Encoding]::UTF8.GetString($all, $headerEnd, $contentLength)
             $data = $body | ConvertFrom-Json
@@ -186,6 +265,15 @@ while ($true) {
                                 else { $h2[$k] = $h[$k] }
                             }
                             Save-Notes $h2
+                            $sl = @(Load-Shallow)
+                            $sl2 = @()
+                            foreach ($s in $sl) {
+                                if ($s -eq $rel) { $sl2 += $newRel }
+                                elseif ($s.StartsWith($rel + '/')) { $sl2 += ($newRel + $s.Substring($rel.Length)) }
+                                else { $sl2 += $s }
+                            }
+                            Save-Shallow $sl2
+                            $script:treeCache = $null
                             $result.ok = $true
                             $result.newpath = $newRel
                         } catch {

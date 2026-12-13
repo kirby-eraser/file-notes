@@ -49,6 +49,10 @@ button.danger { color:#cf222e; }
 .search-box:focus { outline:none; border-color:#0969da; }
 .hidden-node { display:none !important; }
 .dir-node.match > .summary, .file-row.match { background:#fff8c5; }
+.shallow-badge { font-size:11px; color:#8250df; background:#fbefff; border:1px solid #e6d6ff; border-radius:4px; padding:0 5px; margin-left:2px; white-space:nowrap; }
+.shallow-ancestor { font-size:11px; color:#8c959f; background:#f6f8fa; border:1px solid #e4e9f0; border-radius:4px; padding:0 5px; margin-left:2px; white-space:nowrap; }
+.shallow-toggle { display:flex; align-items:center; gap:8px; margin-top:6px; font-size:13px; }
+.shallow-toggle input { cursor:pointer; }
 .empty-tip { color:#8c959f; padding:12px 8px; font-size:13px; }
 .ctx-menu { position:fixed; z-index:1000; min-width:200px; background:#fff; border:1px solid #d0d7de; border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.16); padding:5px; display:none; }
 .ctx-menu.show { display:block; }
@@ -80,6 +84,8 @@ button.danger { color:#cf222e; }
 <label>重命名</label>
 <input type="text" id="renameInput" placeholder="输入新名称">
 <div class="row"><button id="doRename">改名</button></div>
+<label>浅层扫描（仅文件夹）</label>
+<div class="shallow-toggle"><input type="checkbox" id="shallowChk"><span id="shallowHint">勾选后只列子文件夹名，不再深入扫描内部文件（用于大目录加速）</span></div>
 <div class="msg" id="msg"></div>
 </div>
 </div>
@@ -87,11 +93,18 @@ button.danger { color:#cf222e; }
 <div class="ctx-menu" id="ctxMenu">
 <div class="ctx-title" id="ctxTitle"></div>
 <div class="ctx-item" id="ctxReveal">🗀 在文件资源管理器中打开</div>
+<div class="ctx-item" id="ctxShallow">⚡ 切换浅层扫描（文件夹）</div>
 </div>
 <script>
 let notes = {};
 let selected = null;
 let treeData = null;
+let shallowList = [];
+function isShallow(rel) { return shallowList.indexOf(rel) >= 0; }
+function shallowChildrenOf(rel) {
+  const prefix = rel + '/';
+  return shallowList.filter(function(p) { return p.indexOf(prefix) === 0; });
+}
 const isFile = (location.protocol === 'file:');
 
 function showHelp() {
@@ -124,6 +137,8 @@ function dirHtml(node) {
   h += '<div class="summary">';
   h += '<span class="arrow" data-act="toggle">&#9660;</span><span class="dot"></span>';
   h += '<span class="name">' + esc(node.name) + '</span>';
+  if (isShallow(node.rel)) h += '<span class="shallow-badge" title="浅层扫描：只列子文件夹，不深入">⚡浅层</span>';
+  else if (shallowChildrenOf(node.rel).length) h += '<span class="shallow-ancestor" title="下级有目录已开启浅层扫描">含浅层↓</span>';
   if (note) h += '<span class="inline-note">' + esc(note.length > 24 ? note.slice(0,24) + '…' : note) + '</span>';
   h += '<span class="meta">' + esc(node.count) + ' 个文件 · ' + esc(node.sizeText) + '</span></div>';
   h += '<div class="children">';
@@ -203,6 +218,15 @@ function selectItem(el) {
   document.getElementById('selName').textContent = (selected.kind === 'dir' ? '[文件夹] ' : '[文件] ') + selected.name;
   document.getElementById('noteInput').value = notes[selected.rel] || '';
   document.getElementById('renameInput').value = selected.name;
+  const chk = document.getElementById('shallowChk');
+  const isDir = selected.kind === 'dir' && selected.rel !== '';
+  chk.disabled = !isDir;
+  chk.checked = isDir && isShallow(selected.rel);
+  const descendants = isDir ? shallowChildrenOf(selected.rel) : [];
+  document.getElementById('shallowHint').textContent = !isDir
+    ? '仅文件夹可设置浅层扫描'
+    : (chk.checked ? '已开启：只列子文件夹名，不扫描内部文件'
+       : (descendants.length ? '下级已开启浅层：' + descendants.join('、') : '勾选后只列子文件夹名，不再深入扫描内部文件（用于大目录加速）'));
   document.getElementById('msg').textContent = '';
   document.getElementById('noteInput').focus();
 }
@@ -260,6 +284,23 @@ async function doRename() {
     await load(true, d.newpath);
   } else {
     setMsg('改名失败：' + (d.error || '未知错误'), true);
+  }
+}
+
+async function toggleShallow() {
+  if (!selected || selected.kind !== 'dir' || selected.rel === '') { setMsg('请先选中一个文件夹', true); return; }
+  const on = document.getElementById('shallowChk').checked;
+  const r = await postJSON('/shallow', { path: selected.rel, on: on });
+  const d = await r.json();
+  if (d.ok) {
+    if (on) { if (!isShallow(selected.rel)) shallowList.push(selected.rel); }
+    else { shallowList = shallowList.filter(function(x) { return x !== selected.rel; }); }
+    document.getElementById('shallowHint').textContent = on ? '已开启：只列子文件夹名，不扫描内部文件' : '已关闭：完整扫描该文件夹';
+    setMsg(on ? '浅层扫描已开启' : '浅层扫描已关闭');
+    await load(true, selected.rel);
+  } else {
+    document.getElementById('shallowChk').checked = !on;
+    setMsg('设置失败：' + (d.error || '未知错误'), true);
   }
 }
 
@@ -333,6 +374,7 @@ async function openItem(rel) {
   if (!d.ok) setMsg('打开失败：' + (d.error || '未知错误'), true);
 }
 
+let loadRetry = 0;
 async function load(preserve, restoreSel) {
   try {
     const openSet = new Set();
@@ -342,6 +384,7 @@ async function load(preserve, restoreSel) {
     const d = await r.json();
     treeData = d.tree;
     notes = d.notes || {};
+    shallowList = arr(d.shallow);
     document.getElementById('tree').innerHTML = dirHtml(d.tree);
     if (openSet.size) {
       document.querySelectorAll('.node').forEach(function(nd) {
@@ -361,8 +404,13 @@ async function load(preserve, restoreSel) {
     }
     bindTree();
     applySearch();
+    loadRetry = 0;
   } catch (e) {
     document.getElementById('status').textContent = '加载失败：' + e.message;
+    if (loadRetry < 8) {
+      loadRetry++;
+      setTimeout(function() { load(preserve, restoreSel); }, 1500);
+    }
   }
 }
 
@@ -383,6 +431,17 @@ if (isFile) {
   document.getElementById('ctxReveal').onclick = function() {
     hideCtxMenu();
     if (ctxRel !== null) revealItem(ctxRel);
+  };
+  document.getElementById('shallowChk').onchange = toggleShallow;
+  document.getElementById('ctxShallow').onclick = function() {
+    hideCtxMenu();
+    if (ctxRel === null) return;
+    const el = document.querySelector('[data-rel="' + CSS.escape(ctxRel) + '"]');
+    if (!el || el.getAttribute('data-kind') !== 'dir' || ctxRel === '') { setMsg('只能对文件夹设置浅层扫描', true); return; }
+    selectItem(el);
+    const chk = document.getElementById('shallowChk');
+    chk.checked = !chk.checked;
+    toggleShallow();
   };
   document.addEventListener('click', function(e) {
     if (!e.target.closest('#ctxMenu')) hideCtxMenu();
